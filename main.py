@@ -1,4 +1,4 @@
-﻿
+
 import hmac
 import json
 import os
@@ -516,12 +516,23 @@ def validate_file_signature(extension: str, content: bytes) -> bool:
 # Database helper functions
 # --------------------------------------------------
 
-def get_document(document_id: str, db: Session):
-    document = (
-        db.query(models.Document)
-        .filter(models.Document.document_id == document_id)
-        .first()
+
+def get_document(
+    document_id: str,
+    db: Session,
+    request: Request,
+):
+    query = db.query(models.Document).filter(
+        models.Document.document_id == document_id
     )
+
+    # Logged-in users can access only their own documents.
+    if getattr(request.state, "auth_method", None) == "bearer":
+        query = query.filter(
+            models.Document.owner_id == request.state.user_id
+        )
+
+    document = query.first()
 
     if document is None:
         raise HTTPException(
@@ -530,6 +541,7 @@ def get_document(document_id: str, db: Session):
         )
 
     return document
+
 
 
 def document_to_dict(document):
@@ -853,6 +865,7 @@ def list_documents(
 
 @app.get("/api/documents/search", dependencies=[Depends(require_api_key)])
 def search_documents(
+    request: Request,
     q: str = Query(..., min_length=1, max_length=200),
     limit: int = Query(10, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -898,7 +911,11 @@ def search_documents(
                 )
             )
         )
-
+        # Bearer users can search only their own documents.
+        if getattr(request.state, "auth_method", None) == "bearer":
+            query = query.filter(
+                models.Document.owner_id == request.state.user_id
+            )
         total_results = query.count()
 
         documents = (
@@ -947,11 +964,11 @@ def search_documents(
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/download", dependencies=[Depends(require_api_key)])
-def download_document(document_id: str):
+def download_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
         file_path = get_file_path(document)
 
         return FileResponse(
@@ -973,11 +990,11 @@ def download_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/preview", dependencies=[Depends(require_api_key)])
-def preview_document(document_id: str):
+def preview_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
         file_path = get_file_path(document)
 
         extension = Path(document.stored_filename).suffix.lower()
@@ -1018,11 +1035,11 @@ def preview_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}", dependencies=[Depends(require_api_key)])
-def get_document_details(document_id: str):
+def get_document_details(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         result = document_to_dict(document)
         result["extracted_text"] = document.extracted_text
@@ -1043,11 +1060,12 @@ def get_document_details(document_id: str):
 def update_document(
     document_id: str,
     payload: DocumentUpdateRequest,
+    request: Request,
 ):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         new_filename = payload.filename
         new_extension = Path(new_filename).suffix.lower()
@@ -1091,12 +1109,12 @@ def update_document(
 # --------------------------------------------------
 
 @app.delete("/api/documents/{document_id}", dependencies=[Depends(require_api_key)])
-def delete_document(document_id: str):
+def delete_document(document_id: str, request: Request):
     db = SessionLocal()
     file_path = None
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
         stored_filename = document.stored_filename
 
         if (
@@ -1154,11 +1172,11 @@ def delete_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/extract", dependencies=[Depends(require_api_key)])
-def extract_csv_document(document_id: str):
+def extract_csv_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         if document.file_type != ".csv":
             raise HTTPException(
@@ -1199,11 +1217,11 @@ def extract_csv_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/extract-excel", dependencies=[Depends(require_api_key)])
-def extract_excel_document(document_id: str):
+def extract_excel_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         if document.file_type not in {".xlsx", ".xls"}:
             raise HTTPException(
@@ -1244,11 +1262,11 @@ def extract_excel_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/extract-pdf", dependencies=[Depends(require_api_key)])
-def extract_pdf_document(document_id: str):
+def extract_pdf_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         if document.file_type != ".pdf":
             raise HTTPException(
@@ -1290,11 +1308,11 @@ def extract_pdf_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/extract-image", dependencies=[Depends(require_api_key)])
-def extract_image_document(document_id: str):
+def extract_image_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         if document.file_type not in IMAGE_EXTENSIONS:
             raise HTTPException(
@@ -1341,11 +1359,11 @@ def extract_image_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/extract-invoice", dependencies=[Depends(require_api_key)])
-def extract_invoice_document(document_id: str):
+def extract_invoice_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         if (
             document.file_type != ".pdf"
@@ -1384,7 +1402,7 @@ def extract_invoice_document(document_id: str):
         invoice = extract_invoice_fields(extracted_text)
         validation = validate_invoice(invoice)
 
-        # Check for a possible duplicate invoice.
+
         invoice_number = str(
             invoice.get("invoice_number") or ""
         ).strip().casefold()
@@ -1393,15 +1411,23 @@ def extract_invoice_document(document_id: str):
             invoice.get("supplier") or ""
         ).strip().casefold()
 
+
         if invoice_number and supplier:
-            existing_documents = (
+            existing_query = (
                 db.query(models.Document)
                 .filter(
                     models.Document.document_id != document_id,
                     models.Document.invoice_data.isnot(None),
                 )
-                .all()
             )
+
+            if getattr(request.state, "auth_method", None) == "bearer":
+                existing_query = existing_query.filter(
+                    models.Document.owner_id == request.state.user_id
+                )
+
+            existing_documents = existing_query.all()
+
 
             for existing_document in existing_documents:
                 try:
@@ -1435,7 +1461,7 @@ def extract_invoice_document(document_id: str):
                     validation["is_valid"] = False
                     validation["requires_manual_review"] = True
                     break
-
+# Check for a possible duplicate invoice.
         # Save extracted information after duplicate checking.
         save_extraction(
             document,
@@ -1468,11 +1494,12 @@ def extract_invoice_document(document_id: str):
 def correct_invoice(
     document_id: str,
     payload: InvoiceCorrectionRequest,
+    request: Request,
 ):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         old_invoice = get_invoice_data(document)
         invoice = payload.model_dump()
@@ -1497,18 +1524,25 @@ def correct_invoice(
 
         if (
             isinstance(invoice_number, str)
-            and invoice_number
+            and invoice_number.strip()
             and isinstance(supplier, str)
-            and supplier
+            and supplier.strip()
         ):
-            other_documents = (
+            other_documents_query = (
                 db.query(models.Document)
                 .filter(
                     models.Document.document_id != document_id,
                     models.Document.invoice_data.isnot(None),
                 )
-                .all()
             )
+
+            # Bearer users can compare invoices only with their own documents.
+            if getattr(request.state, "auth_method", None) == "bearer":
+                other_documents_query = other_documents_query.filter(
+                    models.Document.owner_id == request.state.user_id
+                )
+
+            other_documents = other_documents_query.all()
 
             for other in other_documents:
                 try:
@@ -1525,10 +1559,8 @@ def correct_invoice(
                 if (
                     isinstance(other_number, str)
                     and isinstance(other_supplier, str)
-                    and other_number.strip().casefold()
-                    == invoice_number.casefold()
-                    and other_supplier.strip().casefold()
-                    == supplier.casefold()
+                    and other_number.strip().casefold() == invoice_number.strip().casefold()
+                    and other_supplier.strip().casefold() == supplier.strip().casefold()
                 ):
                     warning = (
                         "Potential duplicate invoice detected "
@@ -1655,11 +1687,11 @@ def correct_invoice(
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/invoice/review", dependencies=[Depends(require_api_key)])
-def get_invoice_review(document_id: str):
+def get_invoice_review(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
         invoice = get_invoice_data(document)
 
         if not isinstance(invoice, dict):
@@ -1712,11 +1744,11 @@ def get_invoice_review(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/invoice/history", dependencies=[Depends(require_api_key)])
-def get_invoice_correction_history(document_id: str):
+def get_invoice_correction_history(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        get_document(document_id, db)
+        get_document(document_id, db, request)
 
         records = (
             db.query(models.InvoiceCorrectionHistory)

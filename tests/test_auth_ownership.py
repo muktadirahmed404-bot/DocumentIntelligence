@@ -113,3 +113,65 @@ def test_invalid_bearer_token_is_rejected():
     )
 
     assert response.status_code == 401
+
+
+def test_other_user_cannot_access_document_endpoints():
+    email_a = unique_email()
+    email_b = unique_email()
+
+    assert register_user(email_a).status_code == 201
+    assert register_user(email_b).status_code == 201
+
+    token_a = login_user(email_a).json()["access_token"]
+    token_b = login_user(email_b).json()["access_token"]
+
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    upload = client.post(
+        "/api/documents/upload",
+        headers=headers_a,
+        files={
+            "files": (
+                "ownership-check.csv",
+                b"name,amount\\nTest,100\\n",
+                "text/csv",
+            )
+        },
+    )
+    assert upload.status_code in (200, 201), upload.text
+
+    result = upload.json()["results"][0]
+    assert result["status"] == "uploaded", result
+    document_id = result["document_id"]
+
+    # User B must not access or modify User A's document.
+    protected_requests = [
+        ("GET", f"/api/documents/{document_id}", None),
+        ("GET", f"/api/documents/{document_id}/download", None),
+        ("GET", f"/api/documents/{document_id}/preview", None),
+        ("GET", f"/api/documents/{document_id}/extract", None),
+        ("PATCH", f"/api/documents/{document_id}", {
+            "filename": "renamed.csv"
+        }),
+        ("DELETE", f"/api/documents/{document_id}", None),
+    ]
+
+    for method, url, payload in protected_requests:
+        response = client.request(
+            method,
+            url,
+            headers=headers_b,
+            json=payload,
+        )
+        assert response.status_code == 404, (
+            f"{method} {url}: expected 404, got "
+            f"{response.status_code}: {response.text}"
+        )
+
+    # The document must still be accessible to its owner.
+    owner_response = client.get(
+        f"/api/documents/{document_id}",
+        headers=headers_a,
+    )
+    assert owner_response.status_code == 200, owner_response.text

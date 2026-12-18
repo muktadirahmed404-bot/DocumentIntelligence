@@ -2,6 +2,7 @@
 import hmac
 import json
 import os
+
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -86,6 +87,10 @@ SORTABLE_FIELDS = {
 
 Base.metadata.create_all(bind=engine)
 
+class UploadRequestTooLarge(Exception):
+    """Raised when an upload request exceeds the configured limit."""
+
+
 class UploadRequestSizeLimitMiddleware:
     def __init__(self, app):
         self.app = app
@@ -104,15 +109,9 @@ class UploadRequestSizeLimitMiddleware:
 
         if content_length is not None:
             try:
-                if int(content_length) > MAX_UPLOAD_REQUEST_SIZE:
-                    response = JSONResponse(
-                        status_code=413,
-                        content={
-                            "detail": "Upload request exceeds the size limit."
-                        },
-                    )
-                    await response(scope, receive, send)
-                    return
+                length = int(content_length)
+                if length < 0:
+                    raise ValueError
             except ValueError:
                 response = JSONResponse(
                     status_code=400,
@@ -121,22 +120,7 @@ class UploadRequestSizeLimitMiddleware:
                 await response(scope, receive, send)
                 return
 
-        chunks = []
-        total_size = 0
-
-        while True:
-            message = await receive()
-
-            if message["type"] == "http.disconnect":
-                return
-
-            if message["type"] != "http.request":
-                continue
-
-            body = message.get("body", b"")
-            total_size += len(body)
-
-            if total_size > MAX_UPLOAD_REQUEST_SIZE:
+            if length > MAX_UPLOAD_REQUEST_SIZE:
                 response = JSONResponse(
                     status_code=413,
                     content={
@@ -146,32 +130,47 @@ class UploadRequestSizeLimitMiddleware:
                 await response(scope, receive, send)
                 return
 
-            chunks.append(body)
+        total_size = 0
+        response_started = False
 
-            if not message.get("more_body", False):
-                break
+        async def limited_receive():
+            nonlocal total_size
 
-        body = b"".join(chunks)
-        body_sent = False
+            message = await receive()
 
-        async def replay_receive():
-            nonlocal body_sent
+            if message["type"] == "http.request":
+                total_size += len(message.get("body", b""))
 
-            if not body_sent:
-                body_sent = True
-                return {
-                    "type": "http.request",
-                    "body": body,
-                    "more_body": False,
-                }
+                if total_size > MAX_UPLOAD_REQUEST_SIZE:
+                    raise UploadRequestTooLarge
 
-            return {"type": "http.disconnect"}
+            return message
 
-        await self.app(scope, replay_receive, send)
+        async def tracked_send(message):
+            nonlocal response_started
+
+            if message["type"] == "http.response.start":
+                response_started = True
+
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+        except UploadRequestTooLarge:
+            # A response cannot be replaced after it has started.
+            if response_started:
+                return
+
+            response = JSONResponse(
+                status_code=413,
+                content={
+                    "detail": "Upload request exceeds the size limit."
+                },
+            )
+            await response(scope, receive, send)
 
 
 app.add_middleware(UploadRequestSizeLimitMiddleware)
-
 
 
 # --------------------------------------------------

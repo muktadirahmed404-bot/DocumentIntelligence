@@ -1,5 +1,8 @@
 
+import asyncio
+
 from fastapi.testclient import TestClient
+from starlette.responses import JSONResponse
 
 import main
 
@@ -96,9 +99,7 @@ def test_upload_file_over_50_mb_is_rejected():
     result = response.json()["results"][0]
 
     assert result["status"] == "failed"
-    assert result["error"] == (
-        "File size exceeds the 50 MB limit."
-    )
+    assert result["error"] == "File size exceeds the 50 MB limit."
 
 
 def test_pdf_with_wrong_content_is_rejected():
@@ -206,3 +207,132 @@ def test_upload_request_with_oversized_content_length_is_rejected():
     assert response.json()["detail"] == (
         "Upload request exceeds the size limit."
     )
+
+
+def make_scope(headers=None):
+    return {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/documents/upload",
+        "headers": headers or [],
+        "http_version": "1.1",
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "client": ("testclient", 12345),
+        "query_string": b"",
+        "root_path": "",
+        "asgi": {"version": "3.0"},
+    }
+
+
+def make_receive(messages):
+    async def receive():
+        if messages:
+            return messages.pop(0)
+
+        return {"type": "http.disconnect"}
+
+    return receive
+
+
+def make_send(sent):
+    async def send(message):
+        sent.append(message)
+
+    return send
+
+
+def test_upload_request_without_content_length_exceeding_limit_is_rejected(
+    monkeypatch,
+):
+    monkeypatch.setattr(main, "MAX_UPLOAD_REQUEST_SIZE", 8)
+
+    messages = [
+        {
+            "type": "http.request",
+            "body": b"12345",
+            "more_body": True,
+        },
+        {
+            "type": "http.request",
+            "body": b"67890",
+            "more_body": False,
+        },
+    ]
+
+    async def downstream_app(scope, receive, send):
+        while True:
+            message = await receive()
+
+            if message["type"] == "http.disconnect":
+                return
+
+            if not message.get("more_body", False):
+                break
+
+        response = JSONResponse(
+            status_code=200,
+            content={"detail": "Upload accepted"},
+        )
+        await response(scope, send)
+
+    middleware = main.UploadRequestSizeLimitMiddleware(downstream_app)
+
+    async def run_test():
+        sent = []
+
+        await middleware(
+            make_scope(),
+            make_receive(messages),
+            make_send(sent),
+        )
+
+        return sent
+
+    messages_sent = asyncio.run(run_test())
+
+    response_start = next(
+        message
+        for message in messages_sent
+        if message["type"] == "http.response.start"
+    )
+
+    assert response_start["status"] == 413
+
+
+def test_upload_request_with_malformed_content_length_is_rejected():
+    async def dummy_app(scope, receive, send):
+        raise AssertionError(
+            "Invalid Content-Length must be rejected before calling the app."
+        )
+
+    middleware = main.UploadRequestSizeLimitMiddleware(dummy_app)
+
+    async def run_test():
+        sent = []
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/documents/upload",
+            "headers": [(b"content-length", b"invalid")],
+        }
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        await middleware(scope, receive, send)
+        return sent
+
+    sent = asyncio.run(run_test())
+
+    response_start = next(
+        message
+        for message in sent
+        if message["type"] == "http.response.start"
+    )
+
+    assert response_start["status"] == 400

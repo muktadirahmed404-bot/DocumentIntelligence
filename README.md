@@ -70,7 +70,14 @@ python -m pip install -r requirements-dev.txt
 
 ## Run the Application
 
-Start the API on localhost:
+Set an API key for this PowerShell session (the generated key is printed so you can save it securely):
+
+```powershell
+$env:DOCUMENT_INTELLIGENCE_API_KEY = (& .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))").Trim()
+Write-Host $env:DOCUMENT_INTELLIGENCE_API_KEY
+```
+
+Start the API on localhost in the same PowerShell session:
 
 ```powershell
 python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
@@ -122,14 +129,14 @@ OCR results depend on document quality, language, and the installed Tesseract la
 
 ## Security Notes
 
-- The API currently does not implement user authentication or authorization.
-- Run it on localhost for local development and demonstration.
-- Do not expose this application directly to the public internet or deploy it with real users' documents until authentication, authorization, per-user document isolation, and production deployment controls are implemented.
-- Keep uploaded documents and the SQLite database private.
-- Use a production server configuration and appropriate resource limits before deployment.
+- All `/api/*` endpoints require the `X-API-Key` header. Configure `DOCUMENT_INTELLIGENCE_API_KEY` before using API endpoints; requests fail closed if the server key is missing.
+- The `/` and `/health` endpoints remain public.
+- This is shared API-key protection, not individual user authentication or per-user document isolation. Anyone holding the key has the same access to documents.
+- Run on localhost for local development and demonstration. Do not expose this application directly to the public internet or use it for real users' documents until per-user authorization, document isolation, request/resource limits, and production deployment controls are implemented.
+- Keep uploaded documents, the SQLite database, and the API key private.
 
 ## Current Status
 
-As of December 18, 2026, the automated test suite passes all 87 tests in the current development environment. One Starlette deprecation warning remains in the test output.
+As of December 18, 2026, all 92 automated tests pass. One Starlette deprecation warning remains in the current dependency stack. Passing tests do not guarantee that every production security or performance risk has been eliminated.
 
 A passing test suite does not guarantee that every production security or performance risk has been eliminated.

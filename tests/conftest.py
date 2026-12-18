@@ -1,8 +1,12 @@
 
+import os
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+
+os.environ["DOCUMENT_INTELLIGENCE_API_KEY"] = "test-api-key"
 
 import main
 from app.database import Base

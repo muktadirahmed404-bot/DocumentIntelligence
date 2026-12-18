@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 import main
 
 
-client = TestClient(main.app)
+client = TestClient(main.app, headers={"X-API-Key": "test-api-key"})
 
 
 def create_test_document(db, document_id, filename="delete_test.pdf"):

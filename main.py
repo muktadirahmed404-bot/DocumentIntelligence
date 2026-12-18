@@ -1,5 +1,7 @@
 
+import hmac
 import json
+import os
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -8,6 +10,7 @@ from io import BytesIO
 from typing import Any
 
 from fastapi import (
+    Depends,
     FastAPI,
     File,
     HTTPException,
@@ -15,6 +18,7 @@ from fastapi import (
     Query,
 )
 from fastapi.responses import FileResponse
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -78,6 +82,34 @@ SORTABLE_FIELDS = {
 }
 
 Base.metadata.create_all(bind=engine)
+
+
+# --------------------------------------------------
+# API-key protection for all /api/* endpoints
+# --------------------------------------------------
+
+api_key_header = APIKeyHeader(
+    name="X-API-Key",
+    auto_error=False,
+)
+
+
+def require_api_key(api_key: str | None = Depends(api_key_header)) -> None:
+    expected_key = os.getenv("DOCUMENT_INTELLIGENCE_API_KEY")
+
+    # Fail closed: never allow API operations when the key is not configured.
+    if not expected_key:
+        raise HTTPException(
+            status_code=503,
+            detail="API key is not configured on the server.",
+        )
+
+    if not api_key or not hmac.compare_digest(api_key, expected_key):
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid API key.",
+        )
+
 
 
 # --------------------------------------------------
@@ -300,7 +332,7 @@ def health():
 # Upload documents
 # --------------------------------------------------
 
-@app.post("/api/documents/upload")
+@app.post("/api/documents/upload", dependencies=[Depends(require_api_key)])
 async def upload_documents(
     files: list[UploadFile] = File(...),
 ):
@@ -435,7 +467,7 @@ async def upload_documents(
 # List documents with pagination and sorting
 # --------------------------------------------------
 
-@app.get("/api/documents")
+@app.get("/api/documents", dependencies=[Depends(require_api_key)])
 def list_documents(
     limit: int = Query(10, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -504,7 +536,7 @@ def list_documents(
 # Keep this route before /{document_id}.
 # --------------------------------------------------
 
-@app.get("/api/documents/search")
+@app.get("/api/documents/search", dependencies=[Depends(require_api_key)])
 def search_documents(
     q: str = Query(..., min_length=1, max_length=200),
     limit: int = Query(10, ge=1, le=100),
@@ -599,7 +631,7 @@ def search_documents(
 # Download original document
 # --------------------------------------------------
 
-@app.get("/api/documents/{document_id}/download")
+@app.get("/api/documents/{document_id}/download", dependencies=[Depends(require_api_key)])
 def download_document(document_id: str):
     db = SessionLocal()
 
@@ -625,7 +657,7 @@ def download_document(document_id: str):
 # Supports PDF and image files.
 # --------------------------------------------------
 
-@app.get("/api/documents/{document_id}/preview")
+@app.get("/api/documents/{document_id}/preview", dependencies=[Depends(require_api_key)])
 def preview_document(document_id: str):
     db = SessionLocal()
 
@@ -670,7 +702,7 @@ def preview_document(document_id: str):
 # Get one document
 # --------------------------------------------------
 
-@app.get("/api/documents/{document_id}")
+@app.get("/api/documents/{document_id}", dependencies=[Depends(require_api_key)])
 def get_document_details(document_id: str):
     db = SessionLocal()
 
@@ -692,7 +724,7 @@ def get_document_details(document_id: str):
 # Original stored file and extracted data are preserved.
 # --------------------------------------------------
 
-@app.patch("/api/documents/{document_id}")
+@app.patch("/api/documents/{document_id}", dependencies=[Depends(require_api_key)])
 def update_document(
     document_id: str,
     payload: DocumentUpdateRequest,
@@ -743,7 +775,7 @@ def update_document(
 # Delete a document
 # --------------------------------------------------
 
-@app.delete("/api/documents/{document_id}")
+@app.delete("/api/documents/{document_id}", dependencies=[Depends(require_api_key)])
 def delete_document(document_id: str):
     db = SessionLocal()
     file_path = None
@@ -806,7 +838,7 @@ def delete_document(document_id: str):
 # CSV extraction
 # --------------------------------------------------
 
-@app.get("/api/documents/{document_id}/extract")
+@app.get("/api/documents/{document_id}/extract", dependencies=[Depends(require_api_key)])
 def extract_csv_document(document_id: str):
     db = SessionLocal()
 
@@ -851,7 +883,7 @@ def extract_csv_document(document_id: str):
 # Excel extraction
 # --------------------------------------------------
 
-@app.get("/api/documents/{document_id}/extract-excel")
+@app.get("/api/documents/{document_id}/extract-excel", dependencies=[Depends(require_api_key)])
 def extract_excel_document(document_id: str):
     db = SessionLocal()
 
@@ -896,7 +928,7 @@ def extract_excel_document(document_id: str):
 # PDF extraction
 # --------------------------------------------------
 
-@app.get("/api/documents/{document_id}/extract-pdf")
+@app.get("/api/documents/{document_id}/extract-pdf", dependencies=[Depends(require_api_key)])
 def extract_pdf_document(document_id: str):
     db = SessionLocal()
 
@@ -942,7 +974,7 @@ def extract_pdf_document(document_id: str):
 # Image OCR
 # --------------------------------------------------
 
-@app.get("/api/documents/{document_id}/extract-image")
+@app.get("/api/documents/{document_id}/extract-image", dependencies=[Depends(require_api_key)])
 def extract_image_document(document_id: str):
     db = SessionLocal()
 
@@ -993,7 +1025,7 @@ def extract_image_document(document_id: str):
 # Invoice field extraction
 # --------------------------------------------------
 
-@app.get("/api/documents/{document_id}/extract-invoice")
+@app.get("/api/documents/{document_id}/extract-invoice", dependencies=[Depends(require_api_key)])
 def extract_invoice_document(document_id: str):
     db = SessionLocal()
 
@@ -1117,7 +1149,7 @@ def extract_invoice_document(document_id: str):
 # Invoice Review, Correction and History APIs
 # --------------------------------------------------
 
-@app.put("/api/documents/{document_id}/invoice")
+@app.put("/api/documents/{document_id}/invoice", dependencies=[Depends(require_api_key)])
 def correct_invoice(
     document_id: str,
     payload: InvoiceCorrectionRequest,
@@ -1307,7 +1339,7 @@ def correct_invoice(
 # Get invoice review details
 # --------------------------------------------------
 
-@app.get("/api/documents/{document_id}/invoice/review")
+@app.get("/api/documents/{document_id}/invoice/review", dependencies=[Depends(require_api_key)])
 def get_invoice_review(document_id: str):
     db = SessionLocal()
 
@@ -1364,7 +1396,7 @@ def get_invoice_review(document_id: str):
 # Get invoice correction history
 # --------------------------------------------------
 
-@app.get("/api/documents/{document_id}/invoice/history")
+@app.get("/api/documents/{document_id}/invoice/history", dependencies=[Depends(require_api_key)])
 def get_invoice_correction_history(document_id: str):
     db = SessionLocal()
 

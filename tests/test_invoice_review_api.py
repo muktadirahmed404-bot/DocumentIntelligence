@@ -1,4 +1,4 @@
-﻿
+
 import json
 import uuid
 
@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 import main
 
 
-client = TestClient(main.app)
+client = TestClient(main.app, headers={"X-API-Key": "test-api-key"})
 
 
 def create_document_with_invoice(invoice_data=None):

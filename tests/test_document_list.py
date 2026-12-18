@@ -1,11 +1,11 @@
-﻿
+
 from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
 import main
 
-client = TestClient(main.app)
+client = TestClient(main.app, headers={"X-API-Key": "test-api-key"})
 
 
 def test_list_documents_includes_existing_document():

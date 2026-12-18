@@ -10,7 +10,7 @@ from PIL import Image
 import main
 
 
-client = TestClient(main.app)
+client = TestClient(main.app, headers={"X-API-Key": "test-api-key"})
 
 
 def make_pdf(text="Document Intelligence Test"):

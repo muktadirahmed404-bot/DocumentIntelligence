@@ -7,6 +7,9 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 os.environ["DOCUMENT_INTELLIGENCE_API_KEY"] = "test-api-key"
+os.environ["DOCUMENT_INTELLIGENCE_JWT_SECRET"] = (
+    "test-only-secret-key-for-document-intelligence-tests"
+)
 
 import main
 from app.database import Base

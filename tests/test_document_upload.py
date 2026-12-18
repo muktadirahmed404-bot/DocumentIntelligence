@@ -1,0 +1,165 @@
+﻿
+from fastapi.testclient import TestClient
+
+import main
+
+
+client = TestClient(main.app)
+
+
+def upload_file(filename, content):
+    return client.post(
+        "/api/documents/upload",
+        files=[
+            (
+                "files",
+                (filename, content, "application/octet-stream"),
+            )
+        ],
+    )
+
+
+def cleanup_document(document_id):
+    db = main.SessionLocal()
+
+    try:
+        document = (
+            db.query(main.models.Document)
+            .filter_by(document_id=document_id)
+            .first()
+        )
+
+        if document is not None:
+            file_path = main.UPLOAD_DIR / document.stored_filename
+
+            db.delete(document)
+            db.commit()
+
+            if file_path.exists():
+                file_path.unlink()
+
+    finally:
+        db.close()
+
+
+def test_upload_valid_pdf():
+    content = b"%PDF-1.4\nSample PDF content"
+
+    response = upload_file("test-upload.pdf", content)
+
+    assert response.status_code == 200
+
+    data = response.json()
+    assert data["total_files"] == 1
+
+    result = data["results"][0]
+
+    assert result["status"] == "uploaded"
+    assert result["filename"] == "test-upload.pdf"
+    assert result["file_size"] == len(content)
+
+    cleanup_document(result["document_id"])
+
+
+def test_upload_empty_file_is_rejected():
+    response = upload_file("empty.pdf", b"")
+
+    assert response.status_code == 200
+
+    result = response.json()["results"][0]
+
+    assert result["status"] == "failed"
+    assert result["error"] == "The uploaded file is empty."
+
+
+def test_upload_unsupported_extension_is_rejected():
+    response = upload_file("malware.exe", b"sample content")
+
+    assert response.status_code == 200
+
+    result = response.json()["results"][0]
+
+    assert result["status"] == "failed"
+    assert result["error"] == "Unsupported file type."
+
+
+def test_upload_file_over_50_mb_is_rejected():
+    oversized_content = b"x" * (main.MAX_FILE_SIZE + 1)
+
+    response = upload_file("large.pdf", oversized_content)
+
+    assert response.status_code == 200
+
+    result = response.json()["results"][0]
+
+    assert result["status"] == "failed"
+    assert result["error"] == (
+        "File size exceeds the 50 MB limit."
+    )
+
+
+def test_pdf_with_wrong_content_is_rejected():
+    response = upload_file(
+        "fake.pdf",
+        b"This is not a PDF file",
+    )
+
+    assert response.status_code == 200
+
+    result = response.json()["results"][0]
+
+    assert result["status"] == "failed"
+    assert result["error"] == (
+        "File content does not match the "
+        "file extension or the file format is invalid."
+    )
+
+
+def test_png_with_wrong_content_is_rejected():
+    response = upload_file(
+        "fake.png",
+        b"This is not a PNG file",
+    )
+
+    assert response.status_code == 200
+
+    result = response.json()["results"][0]
+
+    assert result["status"] == "failed"
+    assert result["error"] == (
+        "File content does not match the "
+        "file extension or the file format is invalid."
+    )
+
+
+def test_csv_with_binary_content_is_rejected():
+    response = upload_file(
+        "fake.csv",
+        b"column1\x00column2",
+    )
+
+    assert response.status_code == 200
+
+    result = response.json()["results"][0]
+
+    assert result["status"] == "failed"
+    assert result["error"] == (
+        "File content does not match the "
+        "file extension or the file format is invalid."
+    )
+
+
+def test_valid_csv_text_is_accepted():
+    content = b"name,age\nRahim,22\n"
+
+    response = upload_file("test.csv", content)
+
+    assert response.status_code == 200
+
+    result = response.json()["results"][0]
+
+    assert result["status"] == "uploaded"
+    assert result["filename"] == "test.csv"
+    assert result["file_size"] == len(content)
+
+    cleanup_document(result["document_id"])

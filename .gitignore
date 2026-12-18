@@ -1,0 +1,38 @@
+﻿# Python virtual environment
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Uploaded documents and generated storage files
+storage/uploads/
+storage/*.db
+storage/*.sqlite
+storage/*.sqlite3
+
+# Logs
+*.log
+
+# IDE and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Application database
+app/storage/*.db
+app/storage/*.sqlite
+app/storage/*.sqlite3
+
+# Uploaded files inside the application
+app/storage/uploads/

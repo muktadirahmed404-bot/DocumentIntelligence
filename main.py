@@ -15,6 +15,7 @@ from pathlib import Path
 from io import BytesIO
 from typing import Any
 from starlette.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
 
 
 from fastapi import (
@@ -59,6 +60,17 @@ app = FastAPI(
     version="1.7.0",
 )
 
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+)
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "app" / "storage" / "uploads"))).resolve()
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)

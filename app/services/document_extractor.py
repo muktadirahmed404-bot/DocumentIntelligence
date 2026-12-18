@@ -66,8 +66,11 @@ def _check_excel_archive(path: Path) -> None:
             raise ValueError("Excel workbook contains too many worksheets.")
 
 
-# Tesseract OCR executable location on Windows
-pytesseract.pytesseract.tesseract_cmd = (
+# Tesseract executable: configure TESSERACT_CMD on the deployment server.
+import os
+
+pytesseract.pytesseract.tesseract_cmd = os.getenv(
+    "TESSERACT_CMD",
     r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 )
 

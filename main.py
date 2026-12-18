@@ -2,14 +2,20 @@
 import hmac
 import json
 import os
+import jwt
+
+from datetime import timedelta
+from pwdlib import PasswordHash
+from fastapi import Header, Request, status
 
 import uuid
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from io import BytesIO
 from typing import Any
 from starlette.responses import JSONResponse
+
 
 from fastapi import (
     Depends,
@@ -18,7 +24,10 @@ from fastapi import (
     HTTPException,
     UploadFile,
     Query,
+    Header,
+    Request,
 )
+
 from fastapi.responses import FileResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator
@@ -51,7 +60,7 @@ app = FastAPI(
 )
 
 BASE_DIR = Path(__file__).resolve().parent
-UPLOAD_DIR = BASE_DIR / "app" / "storage" / "uploads"
+UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "app" / "storage" / "uploads"))).resolve()
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_FILE_SIZE = 50 * 1024 * 1024
@@ -183,10 +192,22 @@ api_key_header = APIKeyHeader(
 )
 
 
-def require_api_key(api_key: str | None = Depends(api_key_header)) -> None:
+
+def require_api_key(
+    request: Request,
+    api_key: str | None = Depends(api_key_header),
+    authorization: str | None = Header(default=None),
+) -> None:
+    # Bearer token থাকলে সেটি যাচাই করো।
+    if authorization is not None:
+        user = get_authenticated_user(authorization)
+        request.state.user_id = user.id
+        request.state.auth_method = "bearer"
+        return
+
+    # Bearer token না থাকলে আগের API-key নিয়ম অনুসরণ করো।
     expected_key = os.getenv("DOCUMENT_INTELLIGENCE_API_KEY")
 
-    # Fail closed: never allow API operations when the key is not configured.
     if not expected_key:
         raise HTTPException(
             status_code=503,
@@ -199,7 +220,192 @@ def require_api_key(api_key: str | None = Depends(api_key_header)) -> None:
             detail="Missing or invalid API key.",
         )
 
+    request.state.user_id = None
+    request.state.auth_method = "api_key"
 
+
+
+
+# --------------------------------------------------
+# User authentication
+# --------------------------------------------------
+
+password_hasher = PasswordHash.recommended()
+
+
+class AuthRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
+
+
+def create_access_token(user: models.User) -> str:
+    secret = os.getenv("DOCUMENT_INTELLIGENCE_JWT_SECRET")
+
+    if not secret or len(secret) < 32:
+        raise HTTPException(
+            status_code=503,
+            detail="JWT secret is not configured correctly.",
+        )
+
+    now = datetime.now(timezone.utc)
+
+    payload = {
+        "sub": str(user.id),
+        "email": user.email,
+        "iat": now,
+        "exp": now + timedelta(hours=1),
+    }
+
+    return jwt.encode(payload, secret, algorithm="HS256")
+
+
+@app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
+def register_user(payload: AuthRequest):
+    db = SessionLocal()
+
+    try:
+        email = payload.email.strip().lower()
+
+        if not email or "@" not in email:
+            raise HTTPException(
+                status_code=422,
+                detail="A valid email address is required.",
+            )
+
+        existing_user = (
+            db.query(models.User)
+            .filter(models.User.email == email)
+            .first()
+        )
+
+        if existing_user:
+            raise HTTPException(
+                status_code=409,
+                detail="An account with this email already exists.",
+            )
+
+        user = models.User(
+            email=email,
+            password_hash=password_hasher.hash(payload.password),
+            is_active=1,
+        )
+
+        db.add(user)
+        db.commit()
+
+        return {
+            "message": "Registration successful."
+        }
+
+    finally:
+        db.close()
+
+
+@app.post("/api/auth/login")
+def login_user(payload: AuthRequest):
+    db = SessionLocal()
+
+    try:
+        email = payload.email.strip().lower()
+
+        user = (
+            db.query(models.User)
+            .filter(models.User.email == email)
+            .first()
+        )
+
+        if not user or not user.is_active:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid email or password.",
+            )
+
+        if not password_hasher.verify(
+            payload.password,
+            user.password_hash,
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid email or password.",
+            )
+
+        return {
+            "access_token": create_access_token(user),
+            "token_type": "bearer",
+        }
+
+    finally:
+        db.close()
+
+
+def get_authenticated_user(
+    authorization: str | None,
+) -> models.User | None:
+    if not authorization:
+        return None
+
+    parts = authorization.split()
+
+    if (
+        len(parts) != 2
+        or parts[0].lower() != "bearer"
+        or not parts[1]
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid authorization header.",
+        )
+
+    secret = os.getenv("DOCUMENT_INTELLIGENCE_JWT_SECRET")
+
+    if not secret or len(secret) < 32:
+        raise HTTPException(
+            status_code=503,
+            detail="JWT secret is not configured correctly.",
+        )
+
+    try:
+        payload = jwt.decode(
+            parts[1],
+            secret,
+            algorithms=["HS256"],
+        )
+
+        user_id = int(payload["sub"])
+
+    except (
+        jwt.InvalidTokenError,
+        ValueError,
+        KeyError,
+        TypeError,
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired access token.",
+        )
+
+    db = SessionLocal()
+
+    try:
+        user = (
+            db.query(models.User)
+            .filter(
+                models.User.id == user_id,
+                models.User.is_active == 1,
+            )
+            .first()
+        )
+
+        if not user:
+            raise HTTPException(
+                status_code=401,
+                detail="User account is unavailable.",
+            )
+
+        return user
+
+    finally:
+        db.close()
 
 # --------------------------------------------------
 # Request models
@@ -310,12 +516,23 @@ def validate_file_signature(extension: str, content: bytes) -> bool:
 # Database helper functions
 # --------------------------------------------------
 
-def get_document(document_id: str, db: Session):
-    document = (
-        db.query(models.Document)
-        .filter(models.Document.document_id == document_id)
-        .first()
+
+def get_document(
+    document_id: str,
+    db: Session,
+    request: Request,
+):
+    query = db.query(models.Document).filter(
+        models.Document.document_id == document_id
     )
+
+    # Logged-in users can access only their own documents.
+    if getattr(request.state, "auth_method", None) == "bearer":
+        query = query.filter(
+            models.Document.owner_id == request.state.user_id
+        )
+
+    document = query.first()
 
     if document is None:
         raise HTTPException(
@@ -324,6 +541,7 @@ def get_document(document_id: str, db: Session):
         )
 
     return document
+
 
 
 def document_to_dict(document):
@@ -421,10 +639,13 @@ def health():
 # Upload documents
 # --------------------------------------------------
 
+
 @app.post("/api/documents/upload", dependencies=[Depends(require_api_key)])
 async def upload_documents(
+    request: Request,
     files: list[UploadFile] = File(...),
 ):
+
     if len(files) > MAX_UPLOAD_FILES:
         for file in files:
             await file.close()
@@ -521,6 +742,7 @@ async def upload_documents(
                         file_size=len(content),
                         status="uploaded",
                         uploaded_at=datetime.now(timezone.utc),
+                        owner_id=getattr(request.state, "user_id", None),
                     )
 
                     db.add(document)
@@ -566,6 +788,7 @@ async def upload_documents(
 
 @app.get("/api/documents", dependencies=[Depends(require_api_key)])
 def list_documents(
+    request: Request,
     limit: int = Query(10, ge=1, le=100),
     offset: int = Query(0, ge=0),
     sort_by: str = Query("uploaded_at"),
@@ -590,9 +813,16 @@ def list_documents(
 
     try:
         query = db.query(models.Document)
+
+        if getattr(request.state, "auth_method", None) == "bearer":
+            query = query.filter(
+                models.Document.owner_id == request.state.user_id
+            )
+
         total_documents = query.count()
 
         sort_column = SORTABLE_FIELDS[sort_by]
+
 
         if order == "asc":
             ordered_query = query.order_by(sort_column.asc())
@@ -635,6 +865,7 @@ def list_documents(
 
 @app.get("/api/documents/search", dependencies=[Depends(require_api_key)])
 def search_documents(
+    request: Request,
     q: str = Query(..., min_length=1, max_length=200),
     limit: int = Query(10, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -680,7 +911,11 @@ def search_documents(
                 )
             )
         )
-
+        # Bearer users can search only their own documents.
+        if getattr(request.state, "auth_method", None) == "bearer":
+            query = query.filter(
+                models.Document.owner_id == request.state.user_id
+            )
         total_results = query.count()
 
         documents = (
@@ -729,11 +964,11 @@ def search_documents(
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/download", dependencies=[Depends(require_api_key)])
-def download_document(document_id: str):
+def download_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
         file_path = get_file_path(document)
 
         return FileResponse(
@@ -755,11 +990,11 @@ def download_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/preview", dependencies=[Depends(require_api_key)])
-def preview_document(document_id: str):
+def preview_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
         file_path = get_file_path(document)
 
         extension = Path(document.stored_filename).suffix.lower()
@@ -800,11 +1035,11 @@ def preview_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}", dependencies=[Depends(require_api_key)])
-def get_document_details(document_id: str):
+def get_document_details(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         result = document_to_dict(document)
         result["extracted_text"] = document.extracted_text
@@ -825,11 +1060,12 @@ def get_document_details(document_id: str):
 def update_document(
     document_id: str,
     payload: DocumentUpdateRequest,
+    request: Request,
 ):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         new_filename = payload.filename
         new_extension = Path(new_filename).suffix.lower()
@@ -873,12 +1109,12 @@ def update_document(
 # --------------------------------------------------
 
 @app.delete("/api/documents/{document_id}", dependencies=[Depends(require_api_key)])
-def delete_document(document_id: str):
+def delete_document(document_id: str, request: Request):
     db = SessionLocal()
     file_path = None
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
         stored_filename = document.stored_filename
 
         if (
@@ -936,11 +1172,11 @@ def delete_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/extract", dependencies=[Depends(require_api_key)])
-def extract_csv_document(document_id: str):
+def extract_csv_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         if document.file_type != ".csv":
             raise HTTPException(
@@ -981,11 +1217,11 @@ def extract_csv_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/extract-excel", dependencies=[Depends(require_api_key)])
-def extract_excel_document(document_id: str):
+def extract_excel_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         if document.file_type not in {".xlsx", ".xls"}:
             raise HTTPException(
@@ -1026,11 +1262,11 @@ def extract_excel_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/extract-pdf", dependencies=[Depends(require_api_key)])
-def extract_pdf_document(document_id: str):
+def extract_pdf_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         if document.file_type != ".pdf":
             raise HTTPException(
@@ -1072,11 +1308,11 @@ def extract_pdf_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/extract-image", dependencies=[Depends(require_api_key)])
-def extract_image_document(document_id: str):
+def extract_image_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         if document.file_type not in IMAGE_EXTENSIONS:
             raise HTTPException(
@@ -1123,11 +1359,11 @@ def extract_image_document(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/extract-invoice", dependencies=[Depends(require_api_key)])
-def extract_invoice_document(document_id: str):
+def extract_invoice_document(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         if (
             document.file_type != ".pdf"
@@ -1166,7 +1402,7 @@ def extract_invoice_document(document_id: str):
         invoice = extract_invoice_fields(extracted_text)
         validation = validate_invoice(invoice)
 
-        # Check for a possible duplicate invoice.
+
         invoice_number = str(
             invoice.get("invoice_number") or ""
         ).strip().casefold()
@@ -1175,15 +1411,23 @@ def extract_invoice_document(document_id: str):
             invoice.get("supplier") or ""
         ).strip().casefold()
 
+
         if invoice_number and supplier:
-            existing_documents = (
+            existing_query = (
                 db.query(models.Document)
                 .filter(
                     models.Document.document_id != document_id,
                     models.Document.invoice_data.isnot(None),
                 )
-                .all()
             )
+
+            if getattr(request.state, "auth_method", None) == "bearer":
+                existing_query = existing_query.filter(
+                    models.Document.owner_id == request.state.user_id
+                )
+
+            existing_documents = existing_query.all()
+
 
             for existing_document in existing_documents:
                 try:
@@ -1217,7 +1461,7 @@ def extract_invoice_document(document_id: str):
                     validation["is_valid"] = False
                     validation["requires_manual_review"] = True
                     break
-
+# Check for a possible duplicate invoice.
         # Save extracted information after duplicate checking.
         save_extraction(
             document,
@@ -1250,11 +1494,12 @@ def extract_invoice_document(document_id: str):
 def correct_invoice(
     document_id: str,
     payload: InvoiceCorrectionRequest,
+    request: Request,
 ):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
 
         old_invoice = get_invoice_data(document)
         invoice = payload.model_dump()
@@ -1279,18 +1524,25 @@ def correct_invoice(
 
         if (
             isinstance(invoice_number, str)
-            and invoice_number
+            and invoice_number.strip()
             and isinstance(supplier, str)
-            and supplier
+            and supplier.strip()
         ):
-            other_documents = (
+            other_documents_query = (
                 db.query(models.Document)
                 .filter(
                     models.Document.document_id != document_id,
                     models.Document.invoice_data.isnot(None),
                 )
-                .all()
             )
+
+            # Bearer users can compare invoices only with their own documents.
+            if getattr(request.state, "auth_method", None) == "bearer":
+                other_documents_query = other_documents_query.filter(
+                    models.Document.owner_id == request.state.user_id
+                )
+
+            other_documents = other_documents_query.all()
 
             for other in other_documents:
                 try:
@@ -1307,10 +1559,8 @@ def correct_invoice(
                 if (
                     isinstance(other_number, str)
                     and isinstance(other_supplier, str)
-                    and other_number.strip().casefold()
-                    == invoice_number.casefold()
-                    and other_supplier.strip().casefold()
-                    == supplier.casefold()
+                    and other_number.strip().casefold() == invoice_number.strip().casefold()
+                    and other_supplier.strip().casefold() == supplier.strip().casefold()
                 ):
                     warning = (
                         "Potential duplicate invoice detected "
@@ -1437,11 +1687,11 @@ def correct_invoice(
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/invoice/review", dependencies=[Depends(require_api_key)])
-def get_invoice_review(document_id: str):
+def get_invoice_review(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        document = get_document(document_id, db)
+        document = get_document(document_id, db, request)
         invoice = get_invoice_data(document)
 
         if not isinstance(invoice, dict):
@@ -1494,11 +1744,11 @@ def get_invoice_review(document_id: str):
 # --------------------------------------------------
 
 @app.get("/api/documents/{document_id}/invoice/history", dependencies=[Depends(require_api_key)])
-def get_invoice_correction_history(document_id: str):
+def get_invoice_correction_history(document_id: str, request: Request):
     db = SessionLocal()
 
     try:
-        get_document(document_id, db)
+        get_document(document_id, db, request)
 
         records = (
             db.query(models.InvoiceCorrectionHistory)

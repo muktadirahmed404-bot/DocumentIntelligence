@@ -1,0 +1,11 @@
+﻿.venv/
+__pycache__/
+.pytest_cache/
+backup/
+*.py[cod]
+.env
+.env.*
+!.env.example
+app/storage/*.db
+app/storage/uploads/*
+tests/

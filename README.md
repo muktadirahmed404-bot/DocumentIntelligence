@@ -1,4 +1,4 @@
-# Document Intelligence API
+﻿# Document Intelligence API
 
 A Python-based document processing API built with FastAPI. It supports document uploads, text extraction, OCR, invoice data extraction, document search, preview, download, update, and deletion.
 
@@ -137,6 +137,7 @@ OCR results depend on document quality, language, and the installed Tesseract la
 
 ## Current Status
 
-As of December 18, 2026, all 92 automated tests pass. One Starlette deprecation warning remains in the current dependency stack. Passing tests do not guarantee that every production security or performance risk has been eliminated.
+As of December 18, 2026, all 101 automated tests pass. One Starlette deprecation warning remains in the current dependency stack. Passing tests do not guarantee that every production security or performance risk has been eliminated.
 
 A passing test suite does not guarantee that every production security or performance risk has been eliminated.
+

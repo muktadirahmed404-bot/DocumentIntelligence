@@ -4,7 +4,10 @@ from fastapi.testclient import TestClient
 import main
 
 
-client = TestClient(main.app, headers={"X-API-Key": "test-api-key"})
+client = TestClient(
+    main.app,
+    headers={"X-API-Key": "test-api-key"},
+)
 
 
 def upload_file(filename, content):
@@ -163,3 +166,43 @@ def test_valid_csv_text_is_accepted():
     assert result["file_size"] == len(content)
 
     cleanup_document(result["document_id"])
+
+
+def test_upload_more_than_maximum_file_count_is_rejected():
+    files = [
+        (
+            "files",
+            (
+                f"test-{index}.pdf",
+                b"%PDF-1.4\nTest",
+                "application/pdf",
+            ),
+        )
+        for index in range(main.MAX_UPLOAD_FILES + 1)
+    ]
+
+    response = client.post(
+        "/api/documents/upload",
+        files=files,
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == (
+        "A maximum of 10 files can be uploaded per request."
+    )
+
+
+def test_upload_request_with_oversized_content_length_is_rejected():
+    response = client.post(
+        "/api/documents/upload",
+        headers={
+            "Content-Type": "multipart/form-data; boundary=test-boundary",
+            "Content-Length": str(main.MAX_UPLOAD_REQUEST_SIZE + 1),
+        },
+        content=b"",
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == (
+        "Upload request exceeds the size limit."
+    )

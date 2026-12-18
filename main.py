@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from io import BytesIO
 from typing import Any
+from starlette.responses import JSONResponse
 
 from fastapi import (
     Depends,
@@ -53,6 +54,8 @@ UPLOAD_DIR = BASE_DIR / "app" / "storage" / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_FILE_SIZE = 50 * 1024 * 1024
+MAX_UPLOAD_FILES = 10
+MAX_UPLOAD_REQUEST_SIZE = 105 * 1024 * 1024
 
 ALLOWED_EXTENSIONS = {
     ".pdf",
@@ -82,6 +85,93 @@ SORTABLE_FIELDS = {
 }
 
 Base.metadata.create_all(bind=engine)
+
+class UploadRequestSizeLimitMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or scope["path"] != "/api/documents/upload"
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        content_length = headers.get(b"content-length")
+
+        if content_length is not None:
+            try:
+                if int(content_length) > MAX_UPLOAD_REQUEST_SIZE:
+                    response = JSONResponse(
+                        status_code=413,
+                        content={
+                            "detail": "Upload request exceeds the size limit."
+                        },
+                    )
+                    await response(scope, receive, send)
+                    return
+            except ValueError:
+                response = JSONResponse(
+                    status_code=400,
+                    content={"detail": "Invalid Content-Length header."},
+                )
+                await response(scope, receive, send)
+                return
+
+        chunks = []
+        total_size = 0
+
+        while True:
+            message = await receive()
+
+            if message["type"] == "http.disconnect":
+                return
+
+            if message["type"] != "http.request":
+                continue
+
+            body = message.get("body", b"")
+            total_size += len(body)
+
+            if total_size > MAX_UPLOAD_REQUEST_SIZE:
+                response = JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": "Upload request exceeds the size limit."
+                    },
+                )
+                await response(scope, receive, send)
+                return
+
+            chunks.append(body)
+
+            if not message.get("more_body", False):
+                break
+
+        body = b"".join(chunks)
+        body_sent = False
+
+        async def replay_receive():
+            nonlocal body_sent
+
+            if not body_sent:
+                body_sent = True
+                return {
+                    "type": "http.request",
+                    "body": body,
+                    "more_body": False,
+                }
+
+            return {"type": "http.disconnect"}
+
+        await self.app(scope, replay_receive, send)
+
+
+app.add_middleware(UploadRequestSizeLimitMiddleware)
+
 
 
 # --------------------------------------------------
@@ -336,9 +426,17 @@ def health():
 async def upload_documents(
     files: list[UploadFile] = File(...),
 ):
+    if len(files) > MAX_UPLOAD_FILES:
+        for file in files:
+            await file.close()
+
+        raise HTTPException(
+            status_code=413,
+            detail="A maximum of 10 files can be uploaded per request.",
+        )
+
     db = SessionLocal()
     results = []
-
     try:
         for file in files:
             try:

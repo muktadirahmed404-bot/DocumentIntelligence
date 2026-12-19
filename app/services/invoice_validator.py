@@ -1,5 +1,6 @@
 
 from decimal import Decimal, InvalidOperation
+from datetime import datetime
 
 
 def _to_decimal(value):
@@ -46,12 +47,44 @@ def validate_invoice(invoice: dict, tolerance=Decimal("0.02")) -> dict:
         ):
             warnings.append(f"Missing required field: {label}.")
 
+    invoice_date = invoice.get("date")
+
+    if isinstance(invoice_date, str) and invoice_date.strip():
+        date_text = invoice_date.strip()
+        date_formats = (
+            "%Y-%m-%d",
+            "%d/%m/%Y",
+            "%m/%d/%Y",
+            "%d-%m-%Y",
+            "%m-%d-%Y",
+            "%d %b %Y",
+            "%d %B %Y",
+            "%b %d, %Y",
+            "%B %d, %Y",
+        )
+
+        parsed_date = False
+        for date_format in date_formats:
+            try:
+                datetime.strptime(date_text, date_format)
+                parsed_date = True
+                break
+            except ValueError:
+                continue
+
+        if not parsed_date:
+            warnings.append(
+                "Invoice date has an unrecognized or invalid format."
+            )
+
     amounts = {}
 
     for field in ("subtotal", "tax", "total"):
         value = invoice.get(field)
 
-        if value is None or value == "":
+        if value is None or (
+            isinstance(value, str) and not value.strip()
+        ):
             amounts[field] = None
             continue
 

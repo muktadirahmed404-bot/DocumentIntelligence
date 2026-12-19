@@ -1205,18 +1205,13 @@ def extract_csv_document(document_id: str, request: Request):
                 detail=result["error"],
             )
 
-        extracted_text = result.get("text", "")
-
-        if isinstance(extracted_text, str) and extracted_text.strip():
-            save_extraction(document, extracted_text, db)
+        # Persist structured CSV data so keyword search can find cell values.
+        extracted_text = json.dumps(result, ensure_ascii=False)
+        save_extraction(document, extracted_text, db)
 
         return {
             "document_id": document_id,
-            "status": (
-                "extracted"
-                if document.status == "extracted"
-                else "processed"
-            ),
+            "status": "extracted",
             "result": result,
         }
 
@@ -1250,18 +1245,13 @@ def extract_excel_document(document_id: str, request: Request):
                 detail=result["error"],
             )
 
-        extracted_text = result.get("text", "")
-
-        if isinstance(extracted_text, str) and extracted_text.strip():
-            save_extraction(document, extracted_text, db)
+        # Persist all Excel worksheets so their cell values are searchable.
+        extracted_text = json.dumps(result, ensure_ascii=False)
+        save_extraction(document, extracted_text, db)
 
         return {
             "document_id": document_id,
-            "status": (
-                "extracted"
-                if document.status == "extracted"
-                else "processed"
-            ),
+            "status": "extracted",
             "result": result,
         }
 
